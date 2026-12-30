@@ -35,7 +35,7 @@ test("44,928 admissible profile states agree with an independent decision table"
         for (const [i, job] of jobs.entries()) {
           const open = Boolean(mask & (1 << i));
           const opening: Opening = { ...job, status: open ? "open" : "closed" };
-          const result = evaluate(candidate, opening);
+          const result = evaluate(candidate, opening, jobs, sample.clients);
           const compatible = open && (!held.size || held.has(job.clientId));
           const active = status[i] === "presented" || status[i] === "draft";
           assert.equal(result.canAdd, compatible && !active);

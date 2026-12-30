@@ -3,14 +3,17 @@ import {
   normalizeSummary,
   type Application,
   type Candidate,
+  type Client,
   type Opening,
   type Status,
 } from "../domain/policy.ts";
+import type { Recruiter, Roster } from "../contracts/api.ts";
 
 export type Snapshot = {
   revision: string;
   candidate: Candidate;
   openings: Opening[];
+  clients: Client[];
   receipt?: { intent: string; result: string };
 };
 
@@ -47,6 +50,15 @@ function asApplication(row: Record<string, unknown>): Application {
   };
 }
 
+function asOpening(row: Record<string, unknown>): Opening {
+  return {
+    id: String(row.id),
+    clientId: String(row.client_id),
+    title: String(row.title),
+    status: row.status === "open" ? "open" : "closed",
+  };
+}
+
 async function deleteWorkspace(db: D1Database, workspace: string) {
   if (workspace === "main") return;
   await db.batch([
@@ -65,9 +77,67 @@ export async function pruneDemos(db: D1Database, keep = DEMO_LIMIT) {
   for (const row of rows.results.slice(0, extra)) await deleteWorkspace(db, row.id);
 }
 
+async function seedCatalog(db: D1Database) {
+  const query = (sql: string, ...params: string[]) => db.prepare(sql).bind(...params);
+  const statements: D1PreparedStatement[] = [];
+  for (const client of sample.clients) {
+    statements.push(query("INSERT OR IGNORE INTO clients (id, name) VALUES (?, ?)", client.id, client.name));
+  }
+  for (const recruiter of sample.recruiters) {
+    statements.push(
+      query("INSERT OR IGNORE INTO recruiters (id, name) VALUES (?, ?)", recruiter.id, recruiter.name),
+    );
+  }
+  for (const job of sample.openings) {
+    statements.push(
+      query(
+        "INSERT OR IGNORE INTO openings (id, client_id, title, status) VALUES (?, ?, ?, ?)",
+        job.id,
+        job.clientId,
+        job.title,
+        job.status,
+      ),
+    );
+    statements.push(
+      query(
+        "UPDATE openings SET client_id = ?, title = ? WHERE id = ? AND (client_id IS NULL OR client_id = '' OR title = '')",
+        job.clientId,
+        job.title,
+        job.id,
+      ),
+    );
+  }
+  await db.batch(statements);
+}
+
+export async function ensureCatalog(db: D1Database) {
+  // A migration may already have populated clients before the first opening exists.
+  const ready = await db.prepare(
+    "SELECT 1 WHERE EXISTS (SELECT 1 FROM clients) AND EXISTS (SELECT 1 FROM recruiters) AND EXISTS (SELECT 1 FROM openings)",
+  ).first();
+  const staleOpening = await db
+    .prepare("SELECT 1 FROM openings WHERE client_id IS NULL OR client_id = '' OR title = '' LIMIT 1")
+    .first();
+  const stalePerson = await db
+    .prepare("SELECT 1 FROM candidates WHERE person_id = '' OR name = '' LIMIT 1")
+    .first();
+  if (ready && !staleOpening && !stalePerson) return;
+  await seedCatalog(db);
+  const statements = sample.candidates.map((person) =>
+    db
+      .prepare(
+        `UPDATE candidates SET person_id = ?, name = ?, role = ?
+         WHERE (person_id = '' OR name = '') AND (owner = ? OR owner LIKE ?)`,
+      )
+      .bind(person.id, person.name, person.role, person.id, `%/${person.id}`),
+  );
+  await db.batch(statements);
+}
+
 // Seed in a single batch. A concurrent initializer cannot re-create withdrawn
 // fixture rows because only the initializer that inserted the owner can seed it.
 export async function seed(db: D1Database, workspace: string, reset = false) {
+  await ensureCatalog(db);
   const query = (sql: string, ...params: string[]) => db.prepare(sql).bind(...params);
   const statements: D1PreparedStatement[] = [];
   const created = new Date().toISOString();
@@ -75,7 +145,6 @@ export async function seed(db: D1Database, workspace: string, reset = false) {
   statements.push(query("INSERT OR IGNORE INTO workspaces (id, created) VALUES (?, ?)", workspace, created));
 
   for (const job of sample.openings) {
-    statements.push(query("INSERT OR IGNORE INTO openings (id, status) VALUES (?, ?)", job.id, job.status));
     statements.push(
       query(
         "INSERT OR IGNORE INTO workspace_openings (workspace, opening_id, status) VALUES (?, ?, ?)",
@@ -102,9 +171,12 @@ export async function seed(db: D1Database, workspace: string, reset = false) {
     if (reset) statements.push(query("DELETE FROM candidates WHERE owner = ?", owner));
     statements.push(
       query(
-        `INSERT OR IGNORE INTO candidates (owner, summary, summary_tag, revision)
-         VALUES (?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO candidates (owner, person_id, name, role, summary, summary_tag, revision)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
         owner,
+        person.id,
+        person.name,
+        person.role,
         person.summary,
         seedId,
         seedId,
@@ -130,6 +202,34 @@ export async function seed(db: D1Database, workspace: string, reset = false) {
   await db.batch(statements);
 }
 
+export async function loadRoster(db: D1Database, query = ""): Promise<Roster> {
+  const initialized = await db.prepare("SELECT 1 FROM candidates WHERE owner LIKE 'main/%' AND person_id <> '' LIMIT 1").first();
+  if (!initialized) await seed(db, "main");
+  const needle = query.trim().toLowerCase();
+  const [people, recruiters] = await db.batch<Record<string, unknown>>([
+    db.prepare(
+      `SELECT person_id AS id, name, role FROM candidates
+       WHERE owner LIKE 'main/%' ORDER BY person_id`,
+    ),
+    db.prepare("SELECT id, name FROM recruiters ORDER BY id"),
+  ]);
+  const candidates = people.results
+    .map((row) => ({ id: String(row.id), name: String(row.name), role: String(row.role) }))
+    .filter(
+      (candidate) =>
+        !needle ||
+        [candidate.name, candidate.role].some((value) => value.toLowerCase().includes(needle)),
+    );
+  return {
+    candidates,
+    recruiters: recruiters.results.map((row) => ({ id: String(row.id), name: String(row.name) })),
+  };
+}
+
+export async function hasRecruiter(db: D1Database, id: string) {
+  return Boolean(await db.prepare("SELECT 1 FROM recruiters WHERE id = ?").bind(id).first());
+}
+
 export async function load(
   db: D1Database,
   workspace: string,
@@ -137,20 +237,29 @@ export async function load(
   actor = "",
   token = "",
 ): Promise<Snapshot | null> {
-  const person = sample.candidates.find((candidate) => candidate.id === id);
-  if (!person) return null;
   const owner = ownerOf(workspace, id);
 
   // D1 batches give all parts of a profile the same transactional snapshot.
-  const [people, rows, jobs, receipts] = await db.batch<Record<string, unknown>>([
-    db.prepare("SELECT summary, summary_tag, revision FROM candidates WHERE owner = ?").bind(owner),
+  const [people, rows, jobs, clients, receipts] = await db.batch<Record<string, unknown>>([
+    db
+      .prepare("SELECT person_id, name, role, summary, summary_tag, revision FROM candidates WHERE owner = ?")
+      .bind(owner),
     db
       .prepare(
         `SELECT id, opening, status, snapshot, actor, changed
          FROM applications WHERE owner = ? ORDER BY rowid DESC`,
       )
       .bind(owner),
-    db.prepare("SELECT opening_id AS id, status FROM workspace_openings WHERE workspace = ?").bind(workspace),
+    db
+      .prepare(
+        `SELECT openings.id, openings.client_id, openings.title, workspace_openings.status
+         FROM workspace_openings
+         JOIN openings ON openings.id = workspace_openings.opening_id
+         WHERE workspace_openings.workspace = ?
+         ORDER BY openings.id`,
+      )
+      .bind(workspace),
+    db.prepare("SELECT id, name FROM clients ORDER BY id"),
     db
       .prepare("SELECT intent, result FROM receipts WHERE owner = ? AND actor = ? AND token = ?")
       .bind(owner, actor, token),
@@ -159,22 +268,17 @@ export async function load(
   const personRow = people.results[0];
   if (!personRow) return null;
 
-  const storedSummary = String(personRow.summary);
-  const summary = normalizeSummary(storedSummary);
-  if (summary !== storedSummary) {
-    await db.prepare("UPDATE candidates SET summary = ? WHERE owner = ?").bind(summary, owner).run();
-  }
-
-  const openings: Opening[] = sample.openings.map((opening) => ({
-    ...opening,
-    status: jobs.results.find((row) => row.id === opening.id)?.status === "open" ? "open" : "closed",
-  }));
+  // Legacy values are cleaned in memory. Only versioned commands may update a profile.
+  const summary = normalizeSummary(String(personRow.summary));
 
   return {
     revision: String(personRow.revision),
-    openings,
+    openings: jobs.results.map(asOpening),
+    clients: clients.results.map((row) => ({ id: String(row.id), name: String(row.name) })),
     candidate: {
-      ...person,
+      id: String(personRow.person_id || id),
+      name: String(personRow.name),
+      role: String(personRow.role),
       summary,
       summaryTag: String(personRow.summary_tag),
       applications: rows.results.map(asApplication),
@@ -263,8 +367,8 @@ export async function commit(
   batch.push(
     db
       .prepare(
-        `INSERT INTO receipts (owner, actor, token, intent, result)
-         SELECT owner, ?, ?, ?, ? FROM candidates WHERE owner = ? AND revision = ?`,
+        `INSERT INTO receipts (owner, actor, token, intent, result, created_at)
+         SELECT owner, ?, ?, ?, ?, unixepoch() FROM candidates WHERE owner = ? AND revision = ?`,
       )
       .bind(actor, token, intent, result, owner, revision),
   );
@@ -272,3 +376,12 @@ export async function commit(
   const [outcome] = await db.batch(batch);
   return outcome.meta.changes === 1;
 }
+
+export async function pruneReceipts(db: D1Database) {
+  // Bound each maintenance run and keep the whole retry window.
+  return db.prepare(
+    "DELETE FROM receipts WHERE rowid IN (SELECT rowid FROM receipts WHERE created_at < unixepoch() - 86400 ORDER BY created_at LIMIT 1000)",
+  ).run();
+}
+
+export type { Recruiter };

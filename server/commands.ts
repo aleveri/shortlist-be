@@ -1,11 +1,10 @@
 import { z } from "zod";
 import { evaluate, reservation, normalizeSummary } from "../domain/policy.ts";
-import { sample } from "../domain/sample.ts";
-import { commit, load, ownerOf, seed } from "./store.ts";
+import { commit, hasRecruiter, load, ownerOf, seed } from "./store.ts";
 import type { Snapshot, Change } from "./store.ts";
 
 const actor = z.object({
-  recruiterId: z.string().refine((id) => sample.recruiters.some((recruiter) => recruiter.id === id)),
+  recruiterId: z.string().min(1),
 });
 
 export const contracts = {
@@ -36,7 +35,7 @@ export class Problem extends Error {
   }
 }
 
-function decide({ candidate, openings }: Snapshot, command: Intent): Change {
+function decide({ candidate, openings, clients }: Snapshot, command: Intent): Change {
   if (command.action === "summary") {
     if (command.match !== candidate.summaryTag) {
       throw new Problem(
@@ -92,13 +91,13 @@ function decide({ candidate, openings }: Snapshot, command: Intent): Change {
     throw new Problem(409, "SUMMARY_CHANGED", "Review the updated summary before presenting.");
   }
 
-  const decision = evaluate(candidate, opening);
+  const decision = evaluate(candidate, opening, openings, clients);
   const reasons = command.action === "add" ? decision.addBlockers : decision.presentBlockers;
   if (reasons.length) {
     const first = reasons[0];
     throw new Problem(first.code === "SUMMARY_REQUIRED" ? 422 : 409, first.code, first.message, {
       reasons,
-      reservation: reservation(candidate.applications),
+      reservation: reservation(candidate.applications, openings, clients),
     });
   }
 
@@ -122,7 +121,7 @@ export async function read(
 ) {
   const fetchState = () => load(db, workspace, id, actor, token);
   let state = await fetchState();
-  if (!state && workspace === "main" && sample.candidates.some((candidate) => candidate.id === id)) {
+  if (!state && workspace === "main") {
     await seed(db, workspace);
     state = await fetchState();
   }
@@ -145,6 +144,10 @@ export async function execute(
   command: Intent,
   afterFirstRead?: () => Promise<void>,
 ) {
+  if (!(await hasRecruiter(db, actorId))) {
+    throw new Problem(400, "INVALID_REQUEST", "Check the recruiter and request fields.");
+  }
+
   const operation = {
     actor: actorId,
     token,
@@ -166,7 +169,7 @@ export async function execute(
     }
 
     const change = decide(state, command);
-    // The integration test rendezvous is injected by the harness, never by HTTP.
+    // Test harnesses may pause here. Production HTTP never supplies this hook.
     if (!attempt && afterFirstRead) await afterFirstRead();
 
     const result = {

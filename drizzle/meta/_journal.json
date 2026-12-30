@@ -15,6 +15,20 @@
       "when": 1798673242430,
       "tag": "0001_busy_unicorn",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798674278496,
+      "tag": "0002_cool_siren",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1798674419535,
+      "tag": "0003_bent_stardust",
+      "breakpoints": true
     }
   ]
 }

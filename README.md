@@ -37,7 +37,7 @@ All request bodies use JSON. Supply a new UUID in `Idempotency-Key` for each can
 | POST | `/api/candidates/{id}/applications/{appId}/present` | `recruiterId`, `summaryTag` |
 | POST | `/api/candidates/{id}/applications/{appId}/withdraw` | `recruiterId`, `expectedStatus` set to draft or presented |
 
-Errors include a stable code and message. A reservation conflict returns 409, a stale summary edit returns 412 and a missing summary at presentation returns 422. The versioned response types are in `contracts/api.ts`. Copy that file into the frontend as `app/api/contract.ts` after a contract change. Both folders build independently.
+Errors include a stable code and message. A reservation conflict returns 409, a stale summary edit returns 412 and a missing summary at presentation returns 422. The versioned response types are in `contracts/api.ts`. After a contract change, run `npm run sync-contract` in `shortlist-fe`. Both folders build independently.
 
 ## Deployment
 
@@ -49,7 +49,7 @@ CORS controls which web origins can use the API from a browser. The assessment d
 
 The domain policy in `domain/policy.ts` is used for both the profile and each proposed write. The command handler in `server/commands.ts` loads the state, checks the rules and attempts a conditional update. The storage layer in `server/store.ts` checks the candidate revision in an atomic batch. Only operations that advance it can change an application and save a receipt. A stale writer reloads the current profile and rechecks eligibility. A partial unique index permits only one active application for a candidate and opening.
 
-A candidate can have drafts for several clients. Presentations reserve the candidate until the last presentation for that client is withdrawn. The candidate is the correct boundary because two competing presentations can involve different application records. A stored snapshot preserves the summary that the client saw. Opening availability is stored per workspace, so closing a job in one demo cannot close it in another. Fresh demos are capped so a public link cannot accumulate workspaces without bound. A presentable summary needs a letter, number or symbol; punctuation alone is stored as empty.
+A candidate can have drafts for several clients. Presentations reserve the candidate until the last presentation for that client is withdrawn. The candidate is the correct boundary because two competing presentations can involve different application records. A stored snapshot preserves the summary that the client saw. Clients, recruiters, opening titles and candidate identity live in D1. Opening availability is stored per workspace, so closing a job in one demo cannot close it in another. Fresh demos are capped so a public link cannot accumulate workspaces without bound. Idempotency receipts are eligible for cleanup after 24 hours. A presentable summary needs a letter, number or symbol; punctuation alone is stored as empty.
 
 Case 8 checks for exactly one successful response, one actionable conflict, one stored presentation and one surviving draft. Other tests cover multiple openings for the same client, simultaneous summary edits, reapplication after withdrawal, invalid input, twelve overlapping requests across three clients, Unicode and restart persistence.
 
@@ -65,5 +65,15 @@ Recruiters could shortlist people into a review queue by client, then choose ope
 
 ## Next steps
 
-For use with real data, add authenticated recruiter accounts, workspace permissions and audit logging. Add contract checks across releases and real-time notifications for separate devices. Demo workspaces are already capped; a production deployment should also expire unused receipts.
+For use with real data, add authenticated recruiter accounts, workspace permissions and audit logging. Add real-time notifications for separate devices. Monitor receipt cleanup volume as traffic grows.
 
+
+## Operations and recovery
+
+Apply migrations in filename order before deploying the Worker. Migration 0002 timestamps existing receipts at upgrade time. Migration 0003 fills in catalog data for existing sample profiles without changing summaries or application history. Local startup runs pending migrations automatically.
+
+Use the same request key, recruiter, candidate and body for retries within 24 hours in an existing workspace. After that window, reload the profile and reconcile the action before resubmitting. The hourly trigger at minute 17 removes up to 1,000 eligible receipts per run. Demo creation and local initialization also run cleanup. Repeated cleanup counts of 1,000 indicate a possible backlog. Deleting a demo also removes its receipts.
+
+JSON requests are limited to 32,000 bytes. The API returns 413 for oversized bodies, 415 for unsupported media types and 405 with Allow for unsupported methods. For an unexpected storage failure, match the 503 response requestId with the storage_failure event in Worker logs. The event excludes summary text, request bodies and idempotency keys.
+
+GitHub Actions runs lint, tests, type checking and a dry-run Worker build on pushes and pull requests. The frontend integration job starts scripts/browser-server.ts against an isolated Miniflare database. It runs the actual Worker handler and discards the database when the test server exits.

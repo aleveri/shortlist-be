@@ -1,29 +1,56 @@
 import { z } from "zod";
-import type { Roster } from "../contracts/api.ts";
 import { project } from "../domain/policy.ts";
-import { sample } from "../domain/sample.ts";
 import { contracts, execute, Problem, read } from "./commands.ts";
-import { pruneDemos, seed } from "./store.ts";
+import { loadRoster, pruneDemos, pruneReceipts, seed } from "./store.ts";
+
+export type ApiHooks = { afterFirstRead?: () => Promise<void> };
 
 const json = (value: unknown, status = 200) =>
   Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
 const invalid = (message: string) => new Problem(400, "INVALID_REQUEST", message);
 const uuid = z.string().uuid();
 
-async function body(req: Request) {
-  if (req.headers.get("content-type")?.split(";")[0] !== "application/json") {
-    throw invalid("Send a JSON request.");
-  }
-  const raw = await req.text();
-  if (raw.length > 32000) throw invalid("Request too large.");
-  try {
-    return JSON.parse(raw);
-  } catch {
-    throw invalid("Invalid JSON.");
+function methodAllowed(req: Request, allowed: string) {
+  if (req.method === allowed) return;
+  throw new Problem(405, "METHOD", "Unsupported operation.", { allowed });
+}
+
+function requireJson(req: Request) {
+  if (req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+    throw new Problem(415, "UNSUPPORTED_MEDIA_TYPE", "Send a JSON request.");
   }
 }
 
-export async function handle(req: Request, db: D1Database, afterFirstRead?: () => Promise<void>) {
+async function body(req: Request) {
+  const limit = 32000;
+  const tooLarge = new Problem(413, "TOO_LARGE", "Request exceeds 32,000 bytes.");
+  if (Number(req.headers.get("content-length")) > limit) throw tooLarge;
+  const reader = req.body?.getReader();
+  if (!reader) throw invalid("Missing JSON body.");
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
+  let raw = "";
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        void reader.cancel().catch(() => {});
+        throw tooLarge;
+      }
+      raw += decoder.decode(value, { stream: true });
+    }
+    return JSON.parse(raw + decoder.decode());
+  } catch (error) {
+    if (error instanceof Problem) throw error;
+    throw invalid("Invalid JSON.");
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function dispatch(req: Request, db: D1Database, hooks: ApiHooks = {}) {
   try {
     const { pathname, searchParams } = new URL(req.url);
     const workspace = searchParams.get("demo") ?? "main";
@@ -32,22 +59,20 @@ export async function handle(req: Request, db: D1Database, afterFirstRead?: () =
     }
 
     const path = pathname.replace(/\/$/, "") || "/";
-    if (req.method === "POST" && path === "/api/demos") {
+    if (path === "/api/demos") {
+      methodAllowed(req, "POST");
+      requireJson(req);
       z.object({}).strict().parse(await body(req));
       const id = crypto.randomUUID();
       await seed(db, id);
       await pruneDemos(db);
+      await pruneReceipts(db);
       return json({ id }, 201);
     }
 
-    if (req.method === "GET" && path === "/api/candidates") {
-      const query = searchParams.get("q")?.trim().toLowerCase() ?? "";
-      const candidates = sample.candidates
-        .map(({ id, name, role }) => ({ id, name, role }))
-        .filter((candidate) =>
-          [candidate.name, candidate.role].some((value) => value.toLowerCase().includes(query)),
-        );
-      return json({ candidates, recruiters: [...sample.recruiters] } satisfies Roster);
+    if (path === "/api/candidates") {
+      methodAllowed(req, "GET");
+      return json(await loadRoster(db, searchParams.get("q") ?? ""));
     }
 
     const match =
@@ -57,28 +82,27 @@ export async function handle(req: Request, db: D1Database, afterFirstRead?: () =
     if (!match) throw new Problem(404, "NOT_FOUND", "Unknown endpoint.");
 
     const [, id, resource, applicationId, verb] = match;
-    if (req.method === "GET" && !resource) {
+    if (resource === "summary" && verb) throw new Problem(404, "NOT_FOUND", "Unknown endpoint.");
+    methodAllowed(req, !resource ? "GET" : resource === "summary" ? "PUT" : "POST");
+    if (!resource) {
       const snapshot = await read(db, workspace, id);
-      return json(project(snapshot.candidate, snapshot.openings));
+      return json(project(snapshot.candidate, snapshot.openings, snapshot.clients));
     }
 
+    requireJson(req);
     const key = req.headers.get("Idempotency-Key");
     if (!key || !uuid.safeParse(key).success) {
       throw invalid("Include a UUID as Idempotency-Key.");
     }
 
     const run = (actor: string, command: Parameters<typeof execute>[5]) =>
-      execute(db, workspace, id, actor, key, command, afterFirstRead);
+      execute(db, workspace, id, actor, key, command, hooks.afterFirstRead);
 
-    if (req.method === "PUT" && resource === "summary" && !verb) {
+    if (resource === "summary") {
       const { recruiterId, summary } = contracts.summary.parse(await body(req));
       const tag = req.headers.get("If-Match")?.match(/^"([^"]+)"$/)?.[1];
       if (!tag) throw invalid("Supply the quoted summary tag in If-Match.");
       return json(await run(recruiterId, { action: "summary", summary, match: tag }));
-    }
-
-    if (req.method !== "POST" || resource !== "applications") {
-      throw new Problem(405, "METHOD", "Unsupported operation.");
     }
 
     const data = await body(req);
@@ -95,18 +119,33 @@ export async function handle(req: Request, db: D1Database, afterFirstRead?: () =
     return json(await run(recruiterId, { action: "add", openingId }), 201);
   } catch (error) {
     if (error instanceof Problem) {
-      return json({ code: error.code, message: error.message, ...error.details }, error.status);
+      const response = json({ code: error.code, message: error.message, ...error.details }, error.status);
+      if (error.status === 405 && "allowed" in error.details) {
+        response.headers.set("Allow", String(error.details.allowed));
+      }
+      return response;
     }
     if (error instanceof z.ZodError) {
       return json({ code: "INVALID_REQUEST", message: "Check the recruiter and request fields." }, 400);
     }
-    console.error("Storage operation failed", error instanceof Error ? error.name : "Unknown");
+    const requestId = crypto.randomUUID();
+    console.error({ event: "storage_failure", requestId, method: req.method,
+      error: error instanceof Error ? error.message : "Unknown" });
     return json(
       {
         code: "UNAVAILABLE",
+        requestId,
         message: "Could not confirm the update. Refresh or retry this request.",
       },
       503,
     );
   }
+}
+
+export async function handle(req: Request, db: D1Database) {
+  return dispatch(req, db);
+}
+
+export function createHandler(db: D1Database, hooks: ApiHooks = {}) {
+  return (req: Request) => dispatch(req, db, hooks);
 }

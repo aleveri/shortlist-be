@@ -3,7 +3,7 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import type { TestContext } from "node:test";
 import { openDatabase } from "../scripts/storage.ts";
-import { handle } from "../server/http.ts";
+import { createHandler } from "../server/http.ts";
 import { seed } from "../server/store.ts";
 import type { Profile } from "../domain/policy.ts";
 
@@ -22,6 +22,11 @@ export async function fixture(t: TestContext) {
   const database = await openDatabase();
   const { db } = database;
   let rendezvous: (() => Promise<void>) | undefined;
+  const api = createHandler(db, {
+    afterFirstRead: async () => {
+      if (rendezvous) await rendezvous();
+    },
+  });
   const server = createServer(async (req, res) => {
     const parts = [];
     for await (const chunk of req) parts.push(chunk);
@@ -30,7 +35,7 @@ export async function fixture(t: TestContext) {
       headers: req.headers as Record<string, string>,
       body: parts.length ? Buffer.concat(parts) : undefined,
     });
-    const reply = await handle(request, db, rendezvous);
+    const reply = await api(request);
     res.writeHead(reply.status, Object.fromEntries(reply.headers));
     res.end(await reply.text());
   });

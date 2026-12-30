@@ -1,9 +1,8 @@
-import { sample } from "./sample.ts";
-
 import type {
   Application,
   Blocker,
   Candidate,
+  Client,
   Job,
   Opening,
   Profile,
@@ -14,6 +13,7 @@ export type {
   Application,
   Blocker,
   Candidate,
+  Client,
   Job,
   Opening,
   Profile,
@@ -36,33 +36,39 @@ export function normalizeSummary(value: string) {
   return hasSummary(text) ? text : "";
 }
 
-function catalogOpening(id: string) {
-  const opening = sample.openings.find((item) => item.id === id);
-  if (!opening) throw new Error(`Unknown opening ${id}`);
-  return opening;
-}
-
-export function clientName(id: string) {
-  const client = sample.clients.find((item) => item.id === id);
+export function clientName(clients: readonly Client[], id: string) {
+  const client = clients.find((item) => item.id === id);
   if (!client) throw new Error(`Unknown client ${id}`);
   return client.name;
 }
 
-export function presentedClientIds(apps: Application[]) {
-  return new Set<string>(
+function openingById(openings: readonly Opening[], id: string) {
+  const opening = openings.find((item) => item.id === id);
+  if (!opening) throw new Error(`Unknown opening ${id}`);
+  return opening;
+}
+
+export function presentedClientIds(apps: Application[], openings: readonly Opening[]) {
+  return new Set(
     apps
       .filter((application) => application.status === "presented")
-      .map((application) => catalogOpening(application.opening).clientId),
+      .map((application) => openingById(openings, application.opening).clientId),
   );
 }
 
-export function reservation(apps: Application[]): Reservation | null {
+export function reservation(
+  apps: Application[],
+  openings: readonly Opening[],
+  clients: readonly Client[],
+): Reservation | null {
   const presented = apps.filter((application) => application.status === "presented");
   if (!presented.length) return null;
-  const clientId = catalogOpening(presented[0].opening).clientId;
+  const reserved = presentedClientIds(presented, openings);
+  if (reserved.size !== 1) return null;
+  const clientId = [...reserved][0];
   return {
     clientId,
-    name: clientName(clientId),
+    name: clientName(clients, clientId),
     applicationIds: presented.map((application) => application.id),
   };
 }
@@ -78,11 +84,33 @@ function reservationBlocker(candidate: Candidate, held: Reservation): Blocker {
   };
 }
 
+function conflictBlocker(
+  candidate: Candidate,
+  openings: readonly Opening[],
+  clients: readonly Client[],
+): Blocker {
+  const held = reservation(candidate.applications, openings, clients);
+  if (held) return reservationBlocker(candidate, held);
+  const names = [...presentedClientIds(candidate.applications, openings)].map((id) =>
+    clientName(clients, id),
+  );
+  return {
+    code: "RESERVED_FOR_CLIENT",
+    action: "reservation",
+    shortMessage: "Release the current presentations first.",
+    message: `Reserved for ${names.join(" and ")}. Withdraw those presentations to release ${candidate.name}.`,
+  };
+}
+
 // The read model and commands use this same policy. Reasons are ordered by
 // what can actually resolve the block. A closed job stays closed after release.
-export function evaluate(candidate: Candidate, opening: Opening): Job {
-  const held = reservation(candidate.applications);
-  const reservedClients = presentedClientIds(candidate.applications);
+export function evaluate(
+  candidate: Candidate,
+  opening: Opening,
+  openings: readonly Opening[],
+  clients: readonly Client[],
+): Job {
+  const reservedClients = presentedClientIds(candidate.applications, openings);
   const active = candidate.applications.find(
     (application) => application.opening === opening.id && application.status !== "withdrawn",
   );
@@ -108,10 +136,8 @@ export function evaluate(candidate: Candidate, opening: Opening): Job {
     });
   }
 
-  // A healthy profile is reserved for one client. If stored data ever lists
-  // more than one, keep every presented client eligible and block the rest.
-  if (held && reservedClients.size > 0 && !reservedClients.has(opening.clientId)) {
-    const blocker = reservationBlocker(candidate, held);
+  if (reservedClients.size > 0 && !reservedClients.has(opening.clientId)) {
+    const blocker = conflictBlocker(candidate, openings, clients);
     add.push(blocker);
     present.push(blocker);
   }
@@ -126,7 +152,7 @@ export function evaluate(candidate: Candidate, opening: Opening): Job {
 
   return {
     ...opening,
-    client: clientName(opening.clientId),
+    client: clientName(clients, opening.clientId),
     active: active ?? null,
     canAdd: add.length === 0,
     addBlockers: add,
@@ -136,10 +162,10 @@ export function evaluate(candidate: Candidate, opening: Opening): Job {
   };
 }
 
-export function project(candidate: Candidate, openings: Opening[]): Profile {
+export function project(candidate: Candidate, openings: readonly Opening[], clients: readonly Client[]): Profile {
   return {
     ...candidate,
-    reservation: reservation(candidate.applications),
-    openings: openings.map((opening) => evaluate(candidate, opening)),
+    reservation: reservation(candidate.applications, openings, clients),
+    openings: openings.map((opening) => evaluate(candidate, opening, openings, clients)),
   };
 }

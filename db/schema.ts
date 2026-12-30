@@ -2,19 +2,32 @@ import { sql } from "drizzle-orm";
 import {
   sqliteTable,
   text,
+  integer,
   check,
   uniqueIndex,
   index,
   primaryKey,
 } from "drizzle-orm/sqlite-core";
 
-// Titles, client relationships and recruiter names are immutable fixture data.
-// Opening availability is stored per workspace so one demo cannot close a job
-// for every other demo.
+// Catalog records live in the database. Opening availability is stored per
+// workspace so one demo cannot close a job for every other demo.
+export const clients = sqliteTable("clients", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+});
+
+export const recruiters = sqliteTable("recruiters", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+});
+
 export const openings = sqliteTable(
   "openings",
   {
     id: text("id").primaryKey(),
+    clientId: text("client_id")
+      .references(() => clients.id),
+    title: text("title").notNull().default(""),
     status: text("status").notNull(),
   },
   (table) => [check("opening_status", sql`${table.status} in ('open','closed')`)],
@@ -44,6 +57,9 @@ export const workspaceOpenings = sqliteTable(
 
 export const candidates = sqliteTable("candidates", {
   owner: text("owner").primaryKey(), // demo ID + candidate ID
+  personId: text("person_id").notNull().default(""),
+  name: text("name").notNull().default(""),
+  role: text("role").notNull().default(""),
   summary: text("summary").notNull(),
   summaryTag: text("summary_tag").notNull(),
   revision: text("revision").notNull(),
@@ -86,7 +102,11 @@ export const receipts = sqliteTable(
     actor: text("actor").notNull(),
     token: text("token").notNull(),
     intent: text("intent").notNull(),
+    createdAt: integer("created_at").notNull().default(0),
     result: text("result").notNull(),
   },
-  (table) => [primaryKey({ columns: [table.owner, table.actor, table.token] })],
+  (table) => [
+    primaryKey({ columns: [table.owner, table.actor, table.token] }),
+    index("receipt_age").on(table.createdAt),
+  ],
 );
