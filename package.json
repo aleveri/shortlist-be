@@ -1,0 +1,42 @@
+{
+  "name": "shortlist-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "npm run db:local && wrangler dev --local --ip 127.0.0.1 --port 8787 --persist-to .wrangler/state --inspector-port 0",
+    "local": "npm run dev",
+    "build": "tsc --noEmit && wrangler deploy --dry-run --outdir dist",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint . --max-warnings=0",
+    "test": "node --test tests/*.test.ts",
+    "db:generate": "drizzle-kit generate",
+    "db:local": "node scripts/local-db.ts",
+    "reset": "node scripts/local-db.ts --reset",
+    "case8": "node --test tests/case8.test.ts",
+    "case8:live": "node scripts/live-case8.ts"
+  },
+  "dependencies": {
+    "drizzle-orm": "0.45.2",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "4.20260515.1",
+    "@eslint/js": "9.39.4",
+    "@types/node": "22.19.19",
+    "drizzle-kit": "0.31.10",
+    "eslint": "9.39.4",
+    "miniflare": "4.20260515.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.59.3",
+    "wrangler": "4.92.0"
+  },
+  "overrides": {
+    "miniflare": {
+      "sharp": "0.35.4"
+    }
+  }
+}
