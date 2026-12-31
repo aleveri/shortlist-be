@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { historyPageSize } from "../contracts/api.ts";
 import { project } from "../domain/policy.ts";
 import { contracts, execute, Problem, read } from "./commands.ts";
 import { loadRoster, pruneDemos, pruneReceipts, seed } from "./store.ts";
@@ -85,8 +86,18 @@ async function dispatch(req: Request, db: D1Database, hooks: ApiHooks = {}) {
     if (resource === "summary" && verb) throw new Problem(404, "NOT_FOUND", "Unknown endpoint.");
     methodAllowed(req, !resource ? "GET" : resource === "summary" ? "PUT" : "POST");
     if (!resource) {
-      const snapshot = await read(db, workspace, id);
-      return json(project(snapshot.candidate, snapshot.openings, snapshot.clients));
+      const page = searchParams.has("historyPage") ? Number(searchParams.get("historyPage")) : undefined;
+      if (page !== undefined && (!Number.isSafeInteger(page) || page < 1 || page > 1000000)) {
+        throw invalid("Choose a valid history page.");
+      }
+      const snapshot = await read(db, workspace, id, "", "", page);
+      const profile = project(snapshot.candidate, snapshot.openings, snapshot.clients);
+      if (page) profile.history = {
+        page,
+        pages: Math.max(1, Math.ceil(snapshot.withdrawnCount / historyPageSize)),
+        total: snapshot.withdrawnCount + profile.applications.filter(app => app.status !== "withdrawn").length,
+      };
+      return json(profile);
     }
 
     requireJson(req);

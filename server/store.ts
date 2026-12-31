@@ -1,3 +1,4 @@
+import { historyPageSize } from "../contracts/api.ts";
 import { sample } from "../domain/sample.ts";
 import {
   normalizeSummary,
@@ -14,6 +15,7 @@ export type Snapshot = {
   candidate: Candidate;
   openings: Opening[];
   clients: Client[];
+  withdrawnCount: number;
   receipt?: { intent: string; result: string };
 };
 
@@ -25,7 +27,7 @@ export type Change =
 
 export type Operation = { owner: string; actor: string; token: string; intent: string };
 
-const DEMO_LIMIT = 40;
+export { pruneDemos, pruneReceipts } from "./maintenance.ts";
 
 export const ownerOf = (workspace: string, person: string) => `${workspace}/${person}`;
 
@@ -57,24 +59,6 @@ function asOpening(row: Record<string, unknown>): Opening {
     title: String(row.title),
     status: row.status === "open" ? "open" : "closed",
   };
-}
-
-async function deleteWorkspace(db: D1Database, workspace: string) {
-  if (workspace === "main") return;
-  await db.batch([
-    db.prepare("DELETE FROM candidates WHERE owner LIKE ?").bind(`${workspace}/%`),
-    db.prepare("DELETE FROM workspace_openings WHERE workspace = ?").bind(workspace),
-    db.prepare("DELETE FROM workspaces WHERE id = ?").bind(workspace),
-  ]);
-}
-
-export async function pruneDemos(db: D1Database, keep = DEMO_LIMIT) {
-  const rows = await db
-    .prepare("SELECT id FROM workspaces WHERE id <> 'main' ORDER BY created ASC, id ASC")
-    .all<{ id: string }>();
-  const extra = rows.results.length - keep;
-  if (extra <= 0) return;
-  for (const row of rows.results.slice(0, extra)) await deleteWorkspace(db, row.id);
 }
 
 async function seedCatalog(db: D1Database) {
@@ -142,7 +126,7 @@ export async function seed(db: D1Database, workspace: string, reset = false) {
   const statements: D1PreparedStatement[] = [];
   const created = new Date().toISOString();
 
-  statements.push(query("INSERT OR IGNORE INTO workspaces (id, created) VALUES (?, ?)", workspace, created));
+  statements.push(query("INSERT OR IGNORE INTO workspaces (id, created, last_active) VALUES (?, ?, unixepoch())", workspace, created));
 
   for (const job of sample.openings) {
     statements.push(
@@ -236,20 +220,27 @@ export async function load(
   id: string,
   actor = "",
   token = "",
+  historyPage?: number,
+  targetId?: string,
 ): Promise<Snapshot | null> {
   const owner = ownerOf(workspace, id);
 
   // D1 batches give all parts of a profile the same transactional snapshot.
-  const [people, rows, jobs, clients, receipts] = await db.batch<Record<string, unknown>>([
+  // Active rows always participate in policy decisions. A command also needs
+  // its target so a repeated withdrawal can still return an actionable conflict.
+  const history = targetId !== undefined
+    ? db.prepare("SELECT * FROM applications WHERE owner = ? AND (status <> 'withdrawn' OR id = ?)").bind(owner, targetId)
+    : historyPage
+      ? db.prepare(`SELECT * FROM applications WHERE owner = ? AND (status <> 'withdrawn' OR rowid IN (
+          SELECT rowid FROM applications WHERE owner = ? AND status = 'withdrawn'
+          ORDER BY rowid DESC LIMIT ? OFFSET ?
+        )) ORDER BY rowid DESC`).bind(owner, owner, historyPageSize, (historyPage - 1) * historyPageSize)
+      : db.prepare("SELECT * FROM applications WHERE owner = ? ORDER BY rowid DESC").bind(owner);
+  const [people, rows, jobs, clients, receipts, totals] = await db.batch<Record<string, unknown>>([
     db
       .prepare("SELECT person_id, name, role, summary, summary_tag, revision FROM candidates WHERE owner = ?")
       .bind(owner),
-    db
-      .prepare(
-        `SELECT id, opening, status, snapshot, actor, changed
-         FROM applications WHERE owner = ? ORDER BY rowid DESC`,
-      )
-      .bind(owner),
+    history,
     db
       .prepare(
         `SELECT openings.id, openings.client_id, openings.title, workspace_openings.status
@@ -263,6 +254,10 @@ export async function load(
     db
       .prepare("SELECT intent, result FROM receipts WHERE owner = ? AND actor = ? AND token = ?")
       .bind(owner, actor, token),
+    ...(historyPage ? [db.prepare("SELECT COUNT(*) AS n FROM applications WHERE owner = ? AND status = 'withdrawn'").bind(owner)] : []),
+    ...(workspace === "main" ? [] : [db.prepare(
+      "UPDATE workspaces SET last_active = unixepoch() WHERE id = ? AND last_active < unixepoch() - 60",
+    ).bind(workspace)]),
   ]);
 
   const personRow = people.results[0];
@@ -272,6 +267,7 @@ export async function load(
   const summary = normalizeSummary(String(personRow.summary));
 
   return {
+    withdrawnCount: historyPage ? Number(totals.results[0].n) : 0,
     revision: String(personRow.revision),
     openings: jobs.results.map(asOpening),
     clients: clients.results.map((row) => ({ id: String(row.id), name: String(row.name) })),
@@ -300,10 +296,10 @@ export async function commit(
   expectedRevision: string,
   change: Change,
   result: string,
+  revision: string,
 ) {
   const { owner, actor, token, intent } = operation;
   const workspace = workspaceOf(owner);
-  const revision = crypto.randomUUID();
   const now = new Date().toISOString();
   const openingId = "opening" in change ? change.opening : null;
   const summary = change.action === "summary" ? change.summary : null;
@@ -375,13 +371,6 @@ export async function commit(
 
   const [outcome] = await db.batch(batch);
   return outcome.meta.changes === 1;
-}
-
-export async function pruneReceipts(db: D1Database) {
-  // Bound each maintenance run and keep the whole retry window.
-  return db.prepare(
-    "DELETE FROM receipts WHERE rowid IN (SELECT rowid FROM receipts WHERE created_at < unixepoch() - 86400 ORDER BY created_at LIMIT 1000)",
-  ).run();
 }
 
 export type { Recruiter };

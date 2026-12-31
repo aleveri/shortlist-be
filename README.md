@@ -1,5 +1,7 @@
 # Shortlist backend
 
+Use the [recruiter interface](https://github.com/aleveri/shortlist-fe) alongside this API.
+
 A standalone TypeScript API for a recruiting workspace. It runs on a Cloudflare Worker with a D1 database. The folder contains the eligibility rules, transactional writes, fictional fixtures, migrations and tests. There is no frontend dependency.
 
 ## Local setup
@@ -37,7 +39,7 @@ All request bodies use JSON. Supply a new UUID in `Idempotency-Key` for each can
 | POST | `/api/candidates/{id}/applications/{appId}/present` | `recruiterId`, `summaryTag` |
 | POST | `/api/candidates/{id}/applications/{appId}/withdraw` | `recruiterId`, `expectedStatus` set to draft or presented |
 
-Errors include a stable code and message. A reservation conflict returns 409, a stale summary edit returns 412 and a missing summary at presentation returns 422. The versioned response types are in `contracts/api.ts`. After a contract change, run `npm run sync-contract` in `shortlist-fe`. Both folders build independently.
+Errors include a stable code and message. A reservation conflict returns 409, a stale summary edit returns 412 and a missing summary at presentation returns 422. The shared Zod schemas and inferred types are in `contracts/api.ts`. After a contract change, run `npm run sync-contract` in `shortlist-fe`. Both folders build independently.
 
 ## Deployment
 
@@ -49,7 +51,7 @@ CORS controls which web origins can use the API from a browser. The assessment d
 
 The domain policy in `domain/policy.ts` is used for both the profile and each proposed write. The command handler in `server/commands.ts` loads the state, checks the rules and attempts a conditional update. The storage layer in `server/store.ts` checks the candidate revision in an atomic batch. Only operations that advance it can change an application and save a receipt. A stale writer reloads the current profile and rechecks eligibility. A partial unique index permits only one active application for a candidate and opening.
 
-A candidate can have drafts for several clients. Presentations reserve the candidate until the last presentation for that client is withdrawn. The candidate is the correct boundary because two competing presentations can involve different application records. A stored snapshot preserves the summary that the client saw. Clients, recruiters, opening titles and candidate identity live in D1. Opening availability is stored per workspace, so closing a job in one demo cannot close it in another. Fresh demos are capped so a public link cannot accumulate workspaces without bound. Idempotency receipts are eligible for cleanup after 24 hours. A presentable summary needs a letter, number or symbol; punctuation alone is stored as empty.
+A candidate can have drafts for several clients. Presentations reserve the candidate until the last presentation for that client is withdrawn. The candidate is the correct boundary because two competing presentations can involve different application records. A stored snapshot preserves the summary that the client saw. Clients, recruiters, opening titles and candidate identity live in D1. Opening availability is stored per workspace, so closing a job in one demo cannot close it in another. Recent demos stay available while reviewers are active. Idempotency receipts are eligible for cleanup after 24 hours. A presentable summary needs a letter, number or symbol; punctuation alone is stored as empty.
 
 Case 8 checks for exactly one successful response, one actionable conflict, one stored presentation and one surviving draft. Other tests cover multiple openings for the same client, simultaneous summary edits, reapplication after withdrawal, invalid input, twelve overlapping requests across three clients, Unicode and restart persistence.
 
@@ -70,7 +72,13 @@ For use with real data, add authenticated recruiter accounts, workspace permissi
 
 ## Operations and recovery
 
-Apply migrations in filename order before deploying the Worker. Migration 0002 timestamps existing receipts at upgrade time. Migration 0003 fills in catalog data for existing sample profiles without changing summaries or application history. Local startup runs pending migrations automatically.
+Apply migrations in filename order before deploying the Worker. Migration 0002 timestamps existing receipts at upgrade time. Migration 0003 fills in catalog data for existing sample profiles without changing summaries or application history. Migration 0004 initializes activity timestamps. Local startup runs pending migrations automatically.
+
+The default workspace never expires. Profile reads and commands refresh demo activity at most once a minute. Cleanup protects the last 24 hours of activity, keeps the 40 most recently used demos beyond that window and removes demos idle for seven days. Each pass removes at most 40 workspaces. This is a soft limit. Public deployments with sustained traffic should also rate limit demo creation.
+
+Add `historyPage=1` to a profile URL for 20 withdrawn applications per page, ordered by creation with the newest first. Active applications appear on every page so every reservation remains actionable. The optional history field reports the current page, page count and total application count. Omitting the parameter preserves the original full response.
+
+If existing data shows presentations to different clients, adding and presenting are blocked until withdrawals restore a single reservation. If a request is replayed, the original receipt confirms the earlier operation. Check the latest profile before reporting the current status. Summary receipts include the revision saved by the original write.
 
 Use the same request key, recruiter, candidate and body for retries within 24 hours in an existing workspace. After that window, reload the profile and reconcile the action before resubmitting. The hourly trigger at minute 17 removes up to 1,000 eligible receipts per run. Demo creation and local initialization also run cleanup. Repeated cleanup counts of 1,000 indicate a possible backlog. Deleting a demo also removes its receipts.
 

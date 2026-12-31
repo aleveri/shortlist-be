@@ -18,6 +18,8 @@ test("upgrading populated workspaces preserves edits, history and retry receipts
     `);
     migrate("0002_cool_siren");
     migrate("0003_bent_stardust");
+    migrate("0004_wealthy_kree");
+    assert.equal(db.prepare("SELECT count(*) AS n FROM workspaces WHERE last_active = 0").get()?.n, 0);
     assert.deepEqual({ ...db.prepare("SELECT name,summary,summary_tag,revision FROM candidates").get() },
       { name: "Lucia Ferro", summary: "User edit", summary_tag: "tag", revision: "revision" });
     assert.equal(db.prepare("SELECT snapshot FROM applications").get()?.snapshot, "Sent summary");

@@ -29,6 +29,13 @@
       "when": 1798674419535,
       "tag": "0003_bent_stardust",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1798675847264,
+      "tag": "0004_wealthy_kree",
+      "breakpoints": true
     }
   ]
 }

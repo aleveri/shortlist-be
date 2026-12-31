@@ -36,6 +36,7 @@ export const openings = sqliteTable(
 export const workspaces = sqliteTable("workspaces", {
   id: text("id").primaryKey(),
   created: text("created").notNull(),
+  lastActive: integer("last_active").notNull().default(0),
 });
 
 export const workspaceOpenings = sqliteTable(

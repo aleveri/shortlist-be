@@ -136,7 +136,7 @@ export function evaluate(
     });
   }
 
-  if (reservedClients.size > 0 && !reservedClients.has(opening.clientId)) {
+  if (reservedClients.size > 1 || (reservedClients.size === 1 && !reservedClients.has(opening.clientId))) {
     const blocker = conflictBlocker(candidate, openings, clients);
     add.push(blocker);
     present.push(blocker);

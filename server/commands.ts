@@ -1,18 +1,8 @@
-import { z } from "zod";
+import { contracts, type WriteResult } from "../contracts/api.ts";
+export { contracts };
 import { evaluate, reservation, normalizeSummary } from "../domain/policy.ts";
 import { commit, hasRecruiter, load, ownerOf, seed } from "./store.ts";
 import type { Snapshot, Change } from "./store.ts";
-
-const actor = z.object({
-  recruiterId: z.string().min(1),
-});
-
-export const contracts = {
-  add: actor.extend({ openingId: z.string().min(1) }).strict(),
-  present: actor.extend({ summaryTag: z.string().uuid() }).strict(),
-  withdraw: actor.extend({ expectedStatus: z.enum(["draft", "presented"]) }).strict(),
-  summary: actor.extend({ summary: z.string().max(4000) }).strict(),
-};
 
 export type Action = keyof typeof contracts;
 
@@ -118,8 +108,10 @@ export async function read(
   id: string,
   actor = "",
   token = "",
+  historyPage?: number,
+  targetId?: string,
 ) {
-  const fetchState = () => load(db, workspace, id, actor, token);
+  const fetchState = () => load(db, workspace, id, actor, token, historyPage, targetId);
   let state = await fetchState();
   if (!state && workspace === "main") {
     await seed(db, workspace);
@@ -156,7 +148,7 @@ export async function execute(
   };
 
   for (let attempt = 0; attempt < 5; attempt++) {
-    const state = await read(db, workspace, candidateId, actorId, token);
+    const state = await read(db, workspace, candidateId, actorId, token, undefined, "id" in command ? command.id : "");
     if (state.receipt) {
       if (state.receipt.intent !== operation.intent) {
         throw new Problem(
@@ -172,11 +164,13 @@ export async function execute(
     // Test harnesses may pause here. Production HTTP never supplies this hook.
     if (!attempt && afterFirstRead) await afterFirstRead();
 
-    const result = {
+    const revision = crypto.randomUUID();
+    const result: WriteResult = {
+      ...(change.action === "summary" ? { summaryTag: revision } : {}),
       action: change.action,
       applicationId: "id" in change ? change.id : null,
     };
-    if (await commit(db, operation, state.revision, change, JSON.stringify(result))) return result;
+    if (await commit(db, operation, state.revision, change, JSON.stringify(result), revision)) return result;
   }
 
   throw new Problem(503, "BUSY", "The profile is busy. Refresh and try again.");

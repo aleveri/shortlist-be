@@ -1,4 +1,4 @@
-import { pruneReceipts } from "./server/store.ts";
+import { pruneDemos, pruneReceipts } from "./server/maintenance.ts";
 import { handle } from "./server/http.ts";
 
 type Env = { DB: D1Database; FRONTEND_ORIGINS?: string };
@@ -19,6 +19,7 @@ function forbidden() {
 // dispatching any request. CLI clients do not send an Origin header.
 export default {
   async scheduled(_event: ScheduledController, env: Env) {
+    await pruneDemos(env.DB);
     const result = await pruneReceipts(env.DB);
     console.info({ event: "receipt_cleanup", removed: result.meta.changes });
   },
