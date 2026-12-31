@@ -1,5 +1,9 @@
 # Shortlist backend
 
+[Open the live demo](https://shortlist-aleveri.pages.dev/)
+
+Choose **Fresh demo** to start each case with the original sample data. No sign-in is required. Use fictional information only.
+
 Use the [recruiter interface](https://github.com/aleveri/shortlist-fe) alongside this API.
 
 A standalone TypeScript API for a recruiting workspace. It runs on a Cloudflare Worker with a D1 database. The folder contains the eligibility rules, transactional writes, fictional fixtures, migrations and tests. There is no frontend dependency.
@@ -42,6 +46,10 @@ All request bodies use JSON. Supply a new UUID in `Idempotency-Key` for each can
 Errors include a stable code and message. A reservation conflict returns 409, a stale summary edit returns 412 and a missing summary at presentation returns 422. The shared Zod schemas and inferred types are in `contracts/api.ts`. After a contract change, run `npm run sync-contract` in `shortlist-fe`. Both folders build independently.
 
 ## Deployment
+
+The assessment demo serves the built frontend and the Worker API together on Cloudflare Pages. Requests to `/api/*` use the D1 binding `DB`. Demo creation runs cleanup. The hourly trigger applies to standalone Worker deployments.
+
+To verify the concurrent case on the hosted API in an isolated demo, run `npm run case8:live -- https://shortlist-aleveri.pages.dev`.
 
 The checked-in database ID is for local development. To deploy your own Worker, create a D1 database and use its ID and database name in a private deployment configuration based on `wrangler.json`. Apply the SQL migrations in `drizzle/` to that database before serving requests. Configure `FRONTEND_ORIGINS` as a comma-separated list of exact allowed origins, including scheme and port. Replace the development values with your deployed frontend origin. Use HTTPS for public access. The frontend can also use a same-origin reverse proxy.
 
