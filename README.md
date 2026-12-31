@@ -15,7 +15,7 @@ Open [the roster endpoint](http://127.0.0.1:8787/api/candidates) to check the AP
 
 | Command | Purpose |
 | --- | --- |
-| `npm run reset` | Stop the local server, run this once and restart it to restore the default sample. Use the root URL without a demo parameter. |
+| `npm run reset` | Restore the default sample. Works while the local server is running. Use the root URL without a demo parameter. |
 | `npm test` | Run the rule, storage, concurrency, routing and origin tests with disposable databases |
 | `npm run case8` | Force Dana and Omar to read the same unreserved version before writing over HTTP |
 | `npm run case8:live` | Send two parallel requests to port 8787 in a fresh workspace |
@@ -59,7 +59,9 @@ Case 8 checks for exactly one successful response, one actionable conflict, one 
 
 OpenAI Codex assisted with the domain model, storage, tests and folder split. Its early design assumed PostgreSQL row locks. A conditional revision update and a transactional D1 batch fit the actual storage engine.
 
-HTTP tests caught invisible-only summaries and NUL handling that the first validation rule missed. The suite includes regressions for those cases and for preserving multilingual text.
+Cursor with Grok was used later for review, catalog storage, receipt lifetime, demo expiry, history paging and the remaining schema cleanup. HTTP tests caught invisible-only summaries and NUL handling that the first validation rule missed. The suite includes regressions for those cases and for preserving multilingual text.
+
+One generated migration tried to rebuild `openings` by dropping the old table. D1 keeps foreign keys enabled, so that statement failed while applications still referenced the catalog. The checked-in migration rebuilds the child tables in the same batch and keeps the sample history.
 
 ## Another way
 
@@ -72,7 +74,7 @@ For use with real data, add authenticated recruiter accounts, workspace permissi
 
 ## Operations and recovery
 
-Apply migrations in filename order before deploying the Worker. Migration 0002 timestamps existing receipts at upgrade time. Migration 0003 fills in catalog data for existing sample profiles without changing summaries or application history. Migration 0004 initializes activity timestamps. Local startup runs pending migrations automatically.
+Apply migrations in filename order before deploying the Worker. Migration 0002 timestamps existing receipts at upgrade time. Migration 0003 fills in catalog data for existing sample profiles without changing summaries or application history. Migration 0004 initializes activity timestamps. Migration 0005 requires every opening to belong to a client and removes the unused catalog status column. Availability stays on `workspace_openings`. Local startup runs pending migrations automatically.
 
 The default workspace never expires. Profile reads and commands refresh demo activity at most once a minute. Cleanup protects the last 24 hours of activity, keeps the 40 most recently used demos beyond that window and removes demos idle for seven days. Each pass removes at most 40 workspaces. This is a soft limit. Public deployments with sustained traffic should also rate limit demo creation.
 
@@ -82,6 +84,8 @@ If existing data shows presentations to different clients, adding and presenting
 
 Use the same request key, recruiter, candidate and body for retries within 24 hours in an existing workspace. After that window, reload the profile and reconcile the action before resubmitting. The hourly trigger at minute 17 removes up to 1,000 eligible receipts per run. Demo creation and local initialization also run cleanup. Repeated cleanup counts of 1,000 indicate a possible backlog. Deleting a demo also removes its receipts.
 
+On localhost, `POST /api/reset` with an empty JSON object restores the default sample. The same command is `npm run reset`. Public hosts reject that path.
+
 JSON requests are limited to 32,000 bytes. The API returns 413 for oversized bodies, 415 for unsupported media types and 405 with Allow for unsupported methods. For an unexpected storage failure, match the 503 response requestId with the storage_failure event in Worker logs. The event excludes summary text, request bodies and idempotency keys.
 
-GitHub Actions runs lint, tests, type checking and a dry-run Worker build on pushes and pull requests. The frontend integration job starts scripts/browser-server.ts against an isolated Miniflare database. It runs the actual Worker handler and discards the database when the test server exits.
+`npm test` runs the rule, storage, concurrency, routing and origin checks. GitHub Actions runs lint, tests, type checking and a dry-run Worker build on pushes and pull requests.

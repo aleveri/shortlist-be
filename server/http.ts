@@ -60,6 +60,19 @@ async function dispatch(req: Request, db: D1Database, hooks: ApiHooks = {}) {
     }
 
     const path = pathname.replace(/\/$/, "") || "/";
+    if (path === "/api/reset") {
+      const host = new URL(req.url).hostname;
+      if (host !== "localhost" && host !== "127.0.0.1") {
+        throw new Problem(404, "NOT_FOUND", "Unknown endpoint.");
+      }
+      methodAllowed(req, "POST");
+      requireJson(req);
+      z.object({}).strict().parse(await body(req));
+      await seed(db, "main", true);
+      await pruneReceipts(db);
+      return json({ restored: true });
+    }
+
     if (path === "/api/demos") {
       methodAllowed(req, "POST");
       requireJson(req);

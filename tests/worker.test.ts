@@ -61,4 +61,10 @@ test("cross-origin writes, errors, and requests without Origin work through the 
   const profile = await read.json() as Profile;
   assert.equal(profile.applications.length, 1);
   assert.equal(profile.applications[0].status, "draft");
+  const reset = await worker.fetch(new Request("https://api.example/api/reset", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  }), env);
+  assert.equal(reset.status, 404);
 });

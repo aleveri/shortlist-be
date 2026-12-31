@@ -21,17 +21,13 @@ export const recruiters = sqliteTable("recruiters", {
   name: text("name").notNull(),
 });
 
-export const openings = sqliteTable(
-  "openings",
-  {
-    id: text("id").primaryKey(),
-    clientId: text("client_id")
-      .references(() => clients.id),
-    title: text("title").notNull().default(""),
-    status: text("status").notNull(),
-  },
-  (table) => [check("opening_status", sql`${table.status} in ('open','closed')`)],
-);
+export const openings = sqliteTable("openings", {
+  id: text("id").primaryKey(),
+  clientId: text("client_id")
+    .notNull()
+    .references(() => clients.id),
+  title: text("title").notNull(),
+});
 
 export const workspaces = sqliteTable("workspaces", {
   id: text("id").primaryKey(),

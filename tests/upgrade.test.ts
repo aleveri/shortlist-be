@@ -19,11 +19,14 @@ test("upgrading populated workspaces preserves edits, history and retry receipts
     migrate("0002_cool_siren");
     migrate("0003_bent_stardust");
     migrate("0004_wealthy_kree");
+    migrate("0005_many_mesmero");
     assert.equal(db.prepare("SELECT count(*) AS n FROM workspaces WHERE last_active = 0").get()?.n, 0);
     assert.deepEqual({ ...db.prepare("SELECT name,summary,summary_tag,revision FROM candidates").get() },
       { name: "Lucia Ferro", summary: "User edit", summary_tag: "tag", revision: "revision" });
     assert.equal(db.prepare("SELECT snapshot FROM applications").get()?.snapshot, "Sent summary");
     assert.equal(db.prepare("SELECT client_id FROM openings").get()?.client_id, "c1");
+    assert.equal(db.prepare("SELECT title FROM openings").get()?.title, "Customer Support Agent");
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM pragma_table_info('openings') WHERE name = 'status'").get()?.n, 0);
     assert.equal(db.prepare("SELECT result FROM receipts WHERE created_at >= unixepoch()-60").get()?.result, "result");
     assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
   } finally {

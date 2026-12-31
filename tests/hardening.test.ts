@@ -24,6 +24,24 @@ test("cleanup keeps recent receipts and replay results", async t => {
   assert.deepEqual(await h.add("k1", "o1", key), first);
 });
 
+test("local reset restores the default sample without a second process", async t => {
+  const h = await fixture(t);
+  const tag = (await h.profile("k1")).summaryTag;
+  assert.equal((await h.request("candidates/k1/summary", { summary: "Changed" }, { tag })).status, 200);
+  assert.equal((await h.add("k1", "o1")).status, 201);
+  const reset = await fetch(h.base + "reset", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  assert.equal(reset.status, 200);
+  assert.deepEqual(await reset.json(), { restored: true });
+  const lucia = await h.profile("k1");
+  assert.equal(lucia.summary, "Six years in phone and chat support.");
+  assert.equal(lucia.applications.length, 0);
+  assert.equal((await h.profile("k2")).applications[0].status, "presented");
+});
+
 test("route and method precede media, key and byte validation", async t => {
   const { db } = await fixture(t);
   const send = (method: string, path: string, type = "application/json", body = "{}", length?: string) =>

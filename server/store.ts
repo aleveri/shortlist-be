@@ -75,16 +75,15 @@ async function seedCatalog(db: D1Database) {
   for (const job of sample.openings) {
     statements.push(
       query(
-        "INSERT OR IGNORE INTO openings (id, client_id, title, status) VALUES (?, ?, ?, ?)",
+        "INSERT OR IGNORE INTO openings (id, client_id, title) VALUES (?, ?, ?)",
         job.id,
         job.clientId,
         job.title,
-        job.status,
       ),
     );
     statements.push(
       query(
-        "UPDATE openings SET client_id = ?, title = ? WHERE id = ? AND (client_id IS NULL OR client_id = '' OR title = '')",
+        "UPDATE openings SET client_id = ?, title = ? WHERE id = ? AND (client_id = '' OR title = '')",
         job.clientId,
         job.title,
         job.id,
@@ -100,7 +99,7 @@ export async function ensureCatalog(db: D1Database) {
     "SELECT 1 WHERE EXISTS (SELECT 1 FROM clients) AND EXISTS (SELECT 1 FROM recruiters) AND EXISTS (SELECT 1 FROM openings)",
   ).first();
   const staleOpening = await db
-    .prepare("SELECT 1 FROM openings WHERE client_id IS NULL OR client_id = '' OR title = '' LIMIT 1")
+    .prepare("SELECT 1 FROM openings WHERE client_id = '' OR title = '' LIMIT 1")
     .first();
   const stalePerson = await db
     .prepare("SELECT 1 FROM candidates WHERE person_id = '' OR name = '' LIMIT 1")
@@ -187,6 +186,7 @@ export async function seed(db: D1Database, workspace: string, reset = false) {
 }
 
 export async function loadRoster(db: D1Database, query = ""): Promise<Roster> {
+  await ensureCatalog(db);
   const initialized = await db.prepare("SELECT 1 FROM candidates WHERE owner LIKE 'main/%' AND person_id <> '' LIMIT 1").first();
   if (!initialized) await seed(db, "main");
   const needle = query.trim().toLowerCase();
@@ -224,6 +224,7 @@ export async function load(
   targetId?: string,
 ): Promise<Snapshot | null> {
   const owner = ownerOf(workspace, id);
+  await ensureCatalog(db);
 
   // D1 batches give all parts of a profile the same transactional snapshot.
   // Active rows always participate in policy decisions. A command also needs
@@ -236,7 +237,7 @@ export async function load(
           ORDER BY rowid DESC LIMIT ? OFFSET ?
         )) ORDER BY rowid DESC`).bind(owner, owner, historyPageSize, (historyPage - 1) * historyPageSize)
       : db.prepare("SELECT * FROM applications WHERE owner = ? ORDER BY rowid DESC").bind(owner);
-  const [people, rows, jobs, clients, receipts, totals] = await db.batch<Record<string, unknown>>([
+  const statements = [
     db
       .prepare("SELECT person_id, name, role, summary, summary_tag, revision FROM candidates WHERE owner = ?")
       .bind(owner),
@@ -254,11 +255,16 @@ export async function load(
     db
       .prepare("SELECT intent, result FROM receipts WHERE owner = ? AND actor = ? AND token = ?")
       .bind(owner, actor, token),
-    ...(historyPage ? [db.prepare("SELECT COUNT(*) AS n FROM applications WHERE owner = ? AND status = 'withdrawn'").bind(owner)] : []),
-    ...(workspace === "main" ? [] : [db.prepare(
+  ];
+  if (historyPage) {
+    statements.push(db.prepare("SELECT COUNT(*) AS n FROM applications WHERE owner = ? AND status = 'withdrawn'").bind(owner));
+  }
+  if (workspace !== "main") {
+    statements.push(db.prepare(
       "UPDATE workspaces SET last_active = unixepoch() WHERE id = ? AND last_active < unixepoch() - 60",
-    ).bind(workspace)]),
-  ]);
+    ).bind(workspace));
+  }
+  const [people, rows, jobs, clients, receipts, withdrawn] = await db.batch<Record<string, unknown>>(statements);
 
   const personRow = people.results[0];
   if (!personRow) return null;
@@ -267,7 +273,7 @@ export async function load(
   const summary = normalizeSummary(String(personRow.summary));
 
   return {
-    withdrawnCount: historyPage ? Number(totals.results[0].n) : 0,
+    withdrawnCount: historyPage ? Number(withdrawn.results[0].n) : 0,
     revision: String(personRow.revision),
     openings: jobs.results.map(asOpening),
     clients: clients.results.map((row) => ({ id: String(row.id), name: String(row.name) })),
