@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import type { TestContext } from "node:test";
 import { openDatabase } from "../scripts/storage.ts";
 import { createHandler } from "../server/http.ts";
-import { seed } from "../server/store.ts";
+import { restore } from "../scripts/restore.ts";
 import type { Profile } from "../domain/policy.ts";
 
 // Fields inspected by the contract tests across success and problem responses.
@@ -88,7 +88,7 @@ export async function fixture(t: TestContext) {
     );
   const withdraw = (id: string, appId: string, expectedStatus = "draft") =>
     request(`candidates/${id}/applications/${appId}/withdraw`, { expectedStatus });
-  const reset = () => seed(db, "main", true);
+  const reset = () => restore(db);
   return {
     db,
     base,

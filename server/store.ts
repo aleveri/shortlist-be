@@ -119,8 +119,12 @@ export async function ensureCatalog(db: D1Database) {
 
 // Seed in a single batch. A concurrent initializer cannot re-create withdrawn
 // fixture rows because only the initializer that inserted the owner can seed it.
-export async function seed(db: D1Database, workspace: string, reset = false) {
+export async function seed(db: D1Database, workspace: string) {
   await ensureCatalog(db);
+  await db.batch(seedStatements(db, workspace));
+}
+
+export function seedStatements(db: D1Database, workspace: string) {
   const query = (sql: string, ...params: string[]) => db.prepare(sql).bind(...params);
   const statements: D1PreparedStatement[] = [];
   const created = new Date().toISOString();
@@ -136,22 +140,11 @@ export async function seed(db: D1Database, workspace: string, reset = false) {
         job.status,
       ),
     );
-    if (reset) {
-      statements.push(
-        query(
-          "UPDATE workspace_openings SET status = ? WHERE workspace = ? AND opening_id = ?",
-          job.status,
-          workspace,
-          job.id,
-        ),
-      );
-    }
   }
 
   for (const person of sample.candidates) {
     const owner = ownerOf(workspace, person.id);
     const seedId = crypto.randomUUID();
-    if (reset) statements.push(query("DELETE FROM candidates WHERE owner = ?", owner));
     statements.push(
       query(
         `INSERT OR IGNORE INTO candidates (owner, person_id, name, role, summary, summary_tag, revision)
@@ -182,7 +175,7 @@ export async function seed(db: D1Database, workspace: string, reset = false) {
     }
   }
 
-  await db.batch(statements);
+  return statements;
 }
 
 export async function loadRoster(db: D1Database, query = ""): Promise<Roster> {

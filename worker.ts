@@ -4,7 +4,7 @@ import { handle } from "./server/http.ts";
 type Env = { DB: D1Database; FRONTEND_ORIGINS?: string };
 
 const methods = ["GET", "POST", "PUT"];
-const headers = ["content-type", "idempotency-key", "if-match"];
+const headers = ["content-type", "idempotency-key", "if-match", "if-none-match"];
 const split = (value?: string | null) =>
   (value ?? "").split(",").map((item) => item.trim()).filter(Boolean);
 
@@ -53,7 +53,10 @@ export default {
 
     const response = await handle(request, env.DB);
     response.headers.set("Vary", "Origin");
-    if (origin) response.headers.set("Access-Control-Allow-Origin", origin);
+    if (origin) {
+      response.headers.set("Access-Control-Allow-Origin", origin);
+      response.headers.set("Access-Control-Expose-Headers", "ETag");
+    }
     return response;
   },
 };

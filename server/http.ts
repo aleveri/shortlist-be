@@ -51,6 +51,25 @@ async function body(req: Request) {
   }
 }
 
+export async function emptyPost(req: Request) {
+  methodAllowed(req, "POST");
+  requireJson(req);
+  z.object({}).strict().parse(await body(req));
+}
+
+async function profileResponse(req: Request, profile: ReturnType<typeof project>) {
+  // The catalog and history page can change independently of the candidate revision.
+  const payload = JSON.stringify(profile);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
+  const tag = '"' + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("") + '"';
+  const headers = { ETag: tag, "Cache-Control": "private, no-cache" };
+  const validators = req.headers.get("If-None-Match")?.split(",").map(value => value.trim().replace(/^W\//, ""));
+  if (validators?.includes(tag) || validators?.includes("*")) {
+    return new Response(null, { status: 304, headers });
+  }
+  return new Response(payload, { headers: { ...headers, "Content-Type": "application/json" } });
+}
+
 async function dispatch(req: Request, db: D1Database, hooks: ApiHooks = {}) {
   try {
     const { pathname, searchParams } = new URL(req.url);
@@ -60,27 +79,17 @@ async function dispatch(req: Request, db: D1Database, hooks: ApiHooks = {}) {
     }
 
     const path = pathname.replace(/\/$/, "") || "/";
-    if (path === "/api/reset") {
-      const host = new URL(req.url).hostname;
-      if (host !== "localhost" && host !== "127.0.0.1") {
-        throw new Problem(404, "NOT_FOUND", "Unknown endpoint.");
-      }
-      methodAllowed(req, "POST");
-      requireJson(req);
-      z.object({}).strict().parse(await body(req));
-      await seed(db, "main", true);
-      await pruneReceipts(db);
-      return json({ restored: true });
-    }
-
     if (path === "/api/demos") {
-      methodAllowed(req, "POST");
-      requireJson(req);
-      z.object({}).strict().parse(await body(req));
+      await emptyPost(req);
       const id = crypto.randomUUID();
       await seed(db, id);
-      await pruneDemos(db);
-      await pruneReceipts(db);
+      try {
+        await pruneDemos(db);
+        await pruneReceipts(db);
+      } catch {
+        // The scheduled task retries cleanup independently of the committed demo.
+        console.warn({ event: "cleanup_deferred" });
+      }
       return json({ id }, 201);
     }
 
@@ -110,7 +119,7 @@ async function dispatch(req: Request, db: D1Database, hooks: ApiHooks = {}) {
         pages: Math.max(1, Math.ceil(snapshot.withdrawnCount / historyPageSize)),
         total: snapshot.withdrawnCount + profile.applications.filter(app => app.status !== "withdrawn").length,
       };
-      return json(profile);
+      return await profileResponse(req, profile);
     }
 
     requireJson(req);
@@ -154,7 +163,7 @@ async function dispatch(req: Request, db: D1Database, hooks: ApiHooks = {}) {
     }
     const requestId = crypto.randomUUID();
     console.error({ event: "storage_failure", requestId, method: req.method,
-      error: error instanceof Error ? error.message : "Unknown" });
+      error: error instanceof Error ? error.name : "Unknown" });
     return json(
       {
         code: "UNAVAILABLE",

@@ -22,6 +22,7 @@ test("cross-origin preflight allows only the declared frontend methods and heade
     }), env);
   const ok = await preflight("PUT", "Content-Type, Idempotency-Key, If-Match");
   assert.equal(ok.status, 204);
+  assert.equal((await preflight("GET", "If-None-Match")).status, 204);
   assert.equal(ok.headers.get("Access-Control-Allow-Origin"), origin);
   assert.match(ok.headers.get("Access-Control-Allow-Headers")!, /if-match/);
   assert.equal((await preflight("DELETE", "")).status, 403);
@@ -67,4 +68,27 @@ test("cross-origin writes, errors, and requests without Origin work through the 
     body: "{}",
   }), env);
   assert.equal(reset.status, 404);
+});
+
+test("profile validators cover the catalog and history page across origins", async t => {
+  const storage = await openDatabase();
+  t.after(() => storage.close());
+  const env = { DB: storage.db, FRONTEND_ORIGINS: origin };
+  const get = (tag = "", page = 1) => worker.fetch(new Request(base + "/k1?historyPage=" + page, {
+    headers: { Origin: origin, "If-None-Match": tag },
+  }), env);
+  const first = await get();
+  assert.equal(first.status, 200);
+  const tag = first.headers.get("ETag")!;
+  assert.match(tag, /^"[a-f0-9]{64}"$/);
+  const hit = await get('"old", W/' + tag);
+  assert.equal(hit.status, 304);
+  assert.equal(hit.headers.get("ETag"), tag);
+  assert.equal(hit.headers.get("Access-Control-Expose-Headers"), "ETag");
+  assert.equal(await hit.text(), "");
+  assert.equal((await get(tag, 2)).status, 200);
+  await storage.db.prepare("UPDATE workspace_openings SET status = 'closed' WHERE opening_id = 'o1'").run();
+  const changed = await get(tag);
+  assert.equal(changed.status, 200);
+  assert.notEqual(changed.headers.get("ETag"), tag);
 });

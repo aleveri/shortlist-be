@@ -84,7 +84,9 @@ If existing data shows presentations to different clients, adding and presenting
 
 Use the same request key, recruiter, candidate and body for retries within 24 hours in an existing workspace. After that window, reload the profile and reconcile the action before resubmitting. The hourly trigger at minute 17 removes up to 1,000 eligible receipts per run. Demo creation and local initialization also run cleanup. Repeated cleanup counts of 1,000 indicate a possible backlog. Deleting a demo also removes its receipts.
 
-On localhost, `POST /api/reset` with an empty JSON object restores the default sample. The same command is `npm run reset`. Public hosts reject that path.
+Only the local development entry point accepts CLI requests to `POST /api/reset` on loopback. Use `npm run reset`. The deployment bundle excludes the endpoint and restore logic.
+
+Profile reads support `If-None-Match` with the ETag of the exact profile and history page. A match returns an empty 304. Summary writes still require the independent summary tag.
 
 JSON requests are limited to 32,000 bytes. The API returns 413 for oversized bodies, 415 for unsupported media types and 405 with Allow for unsupported methods. For an unexpected storage failure, match the 503 response requestId with the storage_failure event in Worker logs. The event excludes summary text, request bodies and idempotency keys.
 

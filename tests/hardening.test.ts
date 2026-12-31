@@ -1,3 +1,4 @@
+import localWorker from "../scripts/local-worker.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fixture } from "./harness.ts";
@@ -29,11 +30,19 @@ test("local reset restores the default sample without a second process", async t
   const tag = (await h.profile("k1")).summaryTag;
   assert.equal((await h.request("candidates/k1/summary", { summary: "Changed" }, { tag })).status, 200);
   assert.equal((await h.add("k1", "o1")).status, 201);
-  const reset = await fetch(h.base + "reset", {
+  const request = new Request(h.base + "reset", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: "{}",
   });
+  assert.equal((await fetch(request.clone())).status, 404);
+  const browser = request.clone();
+  browser.headers.set("Origin", new URL(h.base).origin);
+  const env = { DB: h.db };
+  assert.equal((await localWorker.fetch(browser, env)).status, 403);
+  assert.equal((await localWorker.fetch(new Request("https://example.org/api/reset", request.clone()), env)).status, 403);
+  assert.equal((await h.profile("k1")).summary, "Changed");
+  const reset = await localWorker.fetch(request, env);
   assert.equal(reset.status, 200);
   assert.deepEqual(await reset.json(), { restored: true });
   const lucia = await h.profile("k1");
